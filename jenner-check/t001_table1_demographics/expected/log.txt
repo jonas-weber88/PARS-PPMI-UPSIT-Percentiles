@@ -1,0 +1,678 @@
+1          /* cap input rows for the captured run */
+2          options obs=100;
+NOTE: Option OBS changed to 100.
+3          /* Table 1 pipeline from 'Table 1.sas', with SAS Macros.sas inlined and the CSV import replaced by mock data */
+4          *-------------------------------------------------------*
+5          * PROGRAMMER:  		Michael Brumm  						*
+6          *														*
+7          * DATE CREATED: 	February 20, 2023	           	 	*
+8          *                                                     	*
+9          * FILE NAME:		SAS Macros.sas  					*
+10         * 					  									*
+11         *                                                     	*
+12         * DESCRIPTION:      Defines SAS macros used for UPSIT 	*
+13         * 					percentiles paper.					*
+14         * 														*
+15         * CREDIT:												*
+16         *                                                     	*
+17         * INPUT DATA SETS: 										*
+18         *                                                     	*
+19         * OUTPUT DATA SETS:   									*
+20         *					  									*
+21         *-------------------------------------------------------*;
+22
+23         *define macro to derive descriptive summary for continuous variables;
+24         %macro cont(data = , var = , dec = , dec2 = , num = );
+25
+26         	proc means data=&data;
+27         		class group;
+28         		var &var;
+29         		output out=stats_&num mean = mean  stddev = std
+30         							  median = median min = minimum  max = maximum
+31         							  nmiss = missing  n = n;
+32         	run;
+33
+34         	data stats2_&num (keep=main ave med miss group);
+35         		set stats_&num (where=( not missing(group) ));
+36
+37         		if not missing(mean) then do;
+38         			ave = strip(put(mean, 9.&dec.)) || " (" || compress(put(std, 9.&dec.))|| ")";
+39         			med = strip(put(median, 9.&dec2.)) || " (" || compress(put(minimum, 9.&dec2.))|| ", " || compress(put(maximum, 9.&dec2.)) || ")";
+40         		end;
+41         		miss = strip(put(missing, 5.));
+42
+43         		main = &num;
+44         	run;
+45
+46         	proc sort data=stats2_&num; by main group; run;
+47
+48         	proc transpose data=stats2_&num out=stats3_&num (drop=_name_);
+49         		by main; id group;
+50         		var ave med miss;
+51         	run;
+52
+53         	data stats4_&num;
+54         		set stats3_&num;
+55         		order = _N_ - 1;
+56         	run;
+57
+58         %mend cont;
+59
+60         *define macro to derive descriptive summary for categorical variables;
+61         %macro cat(data = , var = , num = , dec = 0);
+62
+63         	proc freq data=&data;
+64         		table group*&var;
+65         		ods output CrossTabFreqs = freq_&num;
+66         	run;
+67
+68         	proc freq data=&data;
+69         		table group*&var / missing;
+70         		ods output CrossTabFreqs = freq_m_&num;
+71         	run;
+72
+73         	data freq2_&num (keep=group main order n_per);
+74         		set freq_&num (where=(not missing(rowpercent)))
+75         			freq_m_&num (where=(missing(&var) AND not missing(rowpercent)));
+76
+77         		if not missing(&var) then
+78         			n_per = strip(put(frequency, 5.)) || ' (' || strip(put(rowpercent, 7.&dec.)) || '%)';
+79         		else n_per = strip(put(frequency, 5.));
+80
+81         		main = &num;
+82         		if not missing(&var) then order = &var;
+83         		else if missing(&var) then order = 99;
+84         				new = order*1;
+85         		drop order;
+86         		rename new=order;
+87         	run;
+88
+89         	proc sort data=freq2_&num; by main order group; run;
+90
+91         	proc transpose data=freq2_&num out=freq3_&num (drop=_name_);
+92         		by main order; id group;
+93         		var n_per;
+94         	run;
+95
+96         %mend cat;
+97
+98         *define macro to perform t-tests to compare continuous variables between PARS vs PPMI participants (separately by sex);
+99         %MACRO ttest(data = , var = , num = , main = , order = 0);
+100
+101        	*females;
+102        	proc ttest data=&data(where=(group IN (2 3))) plots=none;
+103        		class group;
+104        		var &var;
+105        		ods output ttests = ttest1_f_&var
+106        			       equality = equalvar_f_&var;
+107        	run;
+108
+109        	data ttest_f_&var(keep=pval_f);
+110        		merge ttest1_f_&var
+111        			  equalvar_f_&var(keep=Variable ProbF);
+112        		by Variable;
+113        		if ProbF < 0.05 AND Variances = "Equal" then delete;
+114        		if ProbF ge 0.05 AND Variances = "Unequal" then delete;
+115        		pval_f = strip(put(probt, PVALUE6.4));
+116        	run;
+117
+118        	*males;
+119        	proc ttest data=&data(where=(group IN (5 6))) plots=none;
+120        		class group;
+121        		var &var;
+122        		ods output ttests = ttest1_m_&var
+123        			       equality = equalvar_m_&var;
+124        	run;
+125
+126        	data ttest_m_&var(keep=pval_m);
+127        		merge ttest1_m_&var
+128        			  equalvar_m_&var(keep=Variable ProbF);
+129        		by Variable;
+130        		if ProbF < 0.05 AND Variances = "Equal" then delete;
+131        		if ProbF ge 0.05 AND Variances = "Unequal" then delete;
+132        		pval_m = strip(put(probt, PVALUE6.4));
+133        	run;
+134
+135        	*merge;
+136        	data ttest2_&num;
+137        		merge ttest_f_&var
+138        			  ttest_m_&var;
+139        		main   = &main;
+140        		order  = &order;
+141        	run;
+142
+143        %MEND ttest;
+144
+145        *define macro to perform chi-squared tests to compare categorical variables between PARS vs PPMI participants (separately by sex);
+146        %MACRO chisq(data = , var = , num = , main = , order = 0);
+147
+148        	*females;
+149        	proc freq data=&data(where=(group IN (2 3)));
+150        		table group*&var / chisq;
+151        		ods output ChiSq = chi1_f_&num(rename=(Prob = Prob_F)
+152        									   where=(Statistic = 'Chi-Square'));
+153        	run;
+154
+155        	*males;
+156        	proc freq data=&data(where=(group IN (5 6)));
+157        		table group*&var / chisq;
+158        		ods output ChiSq = chi1_m_&num(rename=(Prob = Prob_M)
+159        									   where=(Statistic = 'Chi-Square'));
+160        	run;
+161
+162        	*merge;
+163        	data chi2_&num (keep=main order pval: );
+164        		merge chi1_f_&num(keep=Prob_F)
+165        			  chi1_m_&num(keep=Prob_M);
+166        		main   = &main;
+167        		order  = &order;
+168        		pval_f = strip(put(Prob_F, PVALUE6.4));
+169        		pval_m = strip(put(Prob_M, PVALUE6.4));
+170        	run;
+171
+172        %MEND chisq;
+173
+174        /* mock stand-in for PROC IMPORT of 'UPSIT Percentiles Data Cut.csv' (the real file is not in the repo) */
+175        data parsppmi;
+176        	do ID = 1 to 24;
+177        		sex = 1 + mod(ID, 2);
+178        		cohort = 1 + (mod(ID, 5) in (0,1,2));
+179        		age = 50 + mod(ID*7, 33) + (cohort=2)*mod(ID,4);
+180        		agecat = min(7, 1 + floor((age-50)/5));
+181        		race_white = (mod(ID, 7) ne 0);
+182        		race = ifn(race_white, 1, 2 + mod(ID, 3));
+183        		ethnicity = (mod(ID, 9) = 0);
+184        		if mod(ID, 11) = 0 then ethnicity = .;
+185        		famhxpd = (mod(ID, 3) = 0);
+186        		if cohort = 1 then smoking = 1 + mod(ID, 3); else smoking = .;
+187        		output;
+188        	end;
+189        run;
+NOTE: DATA WORK.PARSPPMI
+
+
+NOTE: The data set WORK.PARSPPMI has 24 observations and 10 variables.
+NOTE: DATA elapsed:
+  wall  0.00 seconds
+  cpu   0.00 seconds
+190
+191        *group participants by sex;
+192        data popn1;
+193        	set parsppmi;
+194        	if sex = 2 then group = 1; *combined females;
+195        	if sex = 1 then group = 4; *combined males;
+196        run;
+NOTE: DATA WORK.POPN1
+
+
+NOTE: There were 24 observations read from the data set WORK.PARSPPMI.
+NOTE: The data set WORK.POPN1 has 24 observations and 11 variables.
+NOTE: DATA elapsed:
+  wall  0.00 seconds
+  cpu   0.00 seconds
+197
+198        *duplicate 'popn1' table and and group participants by cohort and sex;
+199        data popn2;
+200        	set popn1;
+201        	*females;
+202        	if sex = 2 then do;
+203        		if cohort = 1 then group = 2; *PARS females;
+204        		if cohort = 2 then group = 3; *PPMI females;
+205        	end;
+206        	*males;
+207        	if sex = 1 then do;
+208        		if cohort = 1 then group = 5; *PARS males;
+209        		if cohort = 2 then group = 6; *PPMI males;
+210        	end;
+211        run;
+NOTE: DATA WORK.POPN2
+
+
+NOTE: There were 24 observations read from the data set WORK.POPN1.
+NOTE: The data set WORK.POPN2 has 24 observations and 11 variables.
+NOTE: DATA elapsed:
+  wall  0.00 seconds
+  cpu   0.00 seconds
+212
+213        *combine the 'popn1' and 'popn2' tables;
+214        data popn;
+215        	set popn1 popn2;
+216        run;
+NOTE: DATA WORK.POPN
+
+
+NOTE: There were 24 observations read from the data set WORK.POPN1.
+NOTE: There were 24 observations read from the data set WORK.POPN2.
+NOTE: The data set WORK.POPN has 48 observations and 11 variables.
+NOTE: DATA elapsed:
+  wall  0.00 seconds
+  cpu   0.00 seconds
+217
+218        *compute descriptive statistics;
+219        %cont(data = popn, var = age,   	 	dec = 1, dec2 = 1, num = 1); *Age;
+NOTE: PROC MEANS
+NOTE: Output dataset WORK.STATS_1 has 7 observations and 10 variables.
+NOTE: PROC MEANS statement used.
+NOTE: DATA WORK.STATS2_1
+
+
+NOTE: There were 6 observations read from the data set WORK.STATS_1.
+      WHERE  not MISSING(group);
+NOTE: The data set WORK.STATS2_1 has 6 observations and 5 variables.
+NOTE: DATA elapsed:
+  wall  0.00 seconds
+  cpu   0.00 seconds
+NOTE: PROC SORT data=WORK.STATS2_1
+
+NOTE: There were 6 observations read from the data set WORK.STATS2_1.
+NOTE: The data set WORK.STATS2_1 has 6 observations and 5 variables.
+NOTE: PROC SORT statement used.
+NOTE: PROC TRANSPOSE data=WORK.STATS2_1
+
+NOTE: The data set WORK.STATS3_1 has 3 observations and 7 variables.
+NOTE: DATA WORK.STATS4_1
+
+
+NOTE: There were 3 observations read from the data set WORK.STATS3_1.
+NOTE: The data set WORK.STATS4_1 has 3 observations and 8 variables.
+NOTE: DATA elapsed:
+  wall  0.00 seconds
+  cpu   0.00 seconds
+220        %cat (data = popn, var = agecat,   	 				   	   num = 2); *Age category;
+NOTE: PROC FREQ
+NOTE: ODS OUTPUT: CROSSTABFREQS -> WORK.FREQ_2
+NOTE: PROC FREQ statement used.
+NOTE: PROC FREQ
+NOTE: ODS OUTPUT: CROSSTABFREQS -> WORK.FREQ_M_2
+NOTE: PROC FREQ statement used.
+NOTE: DATA WORK.FREQ2_2
+
+
+NOTE: There were 42 observations read from the data set WORK.FREQ_2.
+      WHERE  not MISSING(rowpercent);
+NOTE: There were 0 observations read from the data set WORK.FREQ_M_2.
+      WHERE MISSING(agecat) and  not MISSING(rowpercent);
+NOTE: The data set WORK.FREQ2_2 has 42 observations and 4 variables.
+NOTE: DATA elapsed:
+  wall  0.00 seconds
+  cpu   0.00 seconds
+NOTE: PROC SORT data=WORK.FREQ2_2
+
+NOTE: There were 42 observations read from the data set WORK.FREQ2_2.
+NOTE: The data set WORK.FREQ2_2 has 42 observations and 4 variables.
+NOTE: PROC SORT statement used.
+NOTE: PROC TRANSPOSE data=WORK.FREQ2_2
+
+NOTE: The data set WORK.FREQ3_2 has 7 observations and 8 variables.
+221        %cat (data = popn, var = race_white, 	 				   num = 3); *Race (White);
+NOTE: PROC FREQ
+NOTE: ODS OUTPUT: CROSSTABFREQS -> WORK.FREQ_3
+NOTE: PROC FREQ statement used.
+NOTE: PROC FREQ
+NOTE: ODS OUTPUT: CROSSTABFREQS -> WORK.FREQ_M_3
+NOTE: PROC FREQ statement used.
+NOTE: DATA WORK.FREQ2_3
+
+
+NOTE: There were 12 observations read from the data set WORK.FREQ_3.
+      WHERE  not MISSING(rowpercent);
+NOTE: There were 0 observations read from the data set WORK.FREQ_M_3.
+      WHERE MISSING(race_white) and  not MISSING(rowpercent);
+NOTE: The data set WORK.FREQ2_3 has 12 observations and 4 variables.
+NOTE: DATA elapsed:
+  wall  0.00 seconds
+  cpu   0.00 seconds
+NOTE: PROC SORT data=WORK.FREQ2_3
+
+NOTE: There were 12 observations read from the data set WORK.FREQ2_3.
+NOTE: The data set WORK.FREQ2_3 has 12 observations and 4 variables.
+NOTE: PROC SORT statement used.
+NOTE: PROC TRANSPOSE data=WORK.FREQ2_3
+
+NOTE: The data set WORK.FREQ3_3 has 2 observations and 8 variables.
+222        %cat (data = popn, var = ethnicity, 	dec = 1,   		   num = 4); *Ethnicity (Hispanic);
+NOTE: PROC FREQ
+NOTE: ODS OUTPUT: CROSSTABFREQS -> WORK.FREQ_4
+NOTE: PROC FREQ statement used.
+NOTE: PROC FREQ
+NOTE: ODS OUTPUT: CROSSTABFREQS -> WORK.FREQ_M_4
+NOTE: PROC FREQ statement used.
+NOTE: DATA WORK.FREQ2_4
+
+
+NOTE: There were 12 observations read from the data set WORK.FREQ_4.
+      WHERE  not MISSING(rowpercent);
+NOTE: There were 6 observations read from the data set WORK.FREQ_M_4.
+      WHERE MISSING(ethnicity) and  not MISSING(rowpercent);
+NOTE: The data set WORK.FREQ2_4 has 18 observations and 4 variables.
+NOTE: DATA elapsed:
+  wall  0.00 seconds
+  cpu   0.00 seconds
+NOTE: PROC SORT data=WORK.FREQ2_4
+
+NOTE: There were 18 observations read from the data set WORK.FREQ2_4.
+NOTE: The data set WORK.FREQ2_4 has 18 observations and 4 variables.
+NOTE: PROC SORT statement used.
+NOTE: PROC TRANSPOSE data=WORK.FREQ2_4
+
+NOTE: The data set WORK.FREQ3_4 has 3 observations and 8 variables.
+223        %cat (data = popn, var = famhxpd, 						   num = 5); *1st-degree relative(s) with PD;
+NOTE: PROC FREQ
+NOTE: ODS OUTPUT: CROSSTABFREQS -> WORK.FREQ_5
+NOTE: PROC FREQ statement used.
+NOTE: PROC FREQ
+NOTE: ODS OUTPUT: CROSSTABFREQS -> WORK.FREQ_M_5
+NOTE: PROC FREQ statement used.
+NOTE: DATA WORK.FREQ2_5
+
+
+NOTE: There were 12 observations read from the data set WORK.FREQ_5.
+      WHERE  not MISSING(rowpercent);
+NOTE: There were 0 observations read from the data set WORK.FREQ_M_5.
+      WHERE MISSING(famhxpd) and  not MISSING(rowpercent);
+NOTE: The data set WORK.FREQ2_5 has 12 observations and 4 variables.
+NOTE: DATA elapsed:
+  wall  0.00 seconds
+  cpu   0.00 seconds
+NOTE: PROC SORT data=WORK.FREQ2_5
+
+NOTE: There were 12 observations read from the data set WORK.FREQ2_5.
+NOTE: The data set WORK.FREQ2_5 has 12 observations and 4 variables.
+NOTE: PROC SORT statement used.
+NOTE: PROC TRANSPOSE data=WORK.FREQ2_5
+
+NOTE: The data set WORK.FREQ3_5 has 2 observations and 8 variables.
+224
+225        *for PARS subgroups only, compute descriptive statistics for smoking status;
+226        %cat (data = popn(where=(group IN (2 5))), var = smoking,  num = 6); *Smoking status;
+NOTE: PROC FREQ
+NOTE: ODS OUTPUT: CROSSTABFREQS -> WORK.FREQ_6
+NOTE: PROC FREQ statement used.
+NOTE: PROC FREQ
+NOTE: ODS OUTPUT: CROSSTABFREQS -> WORK.FREQ_M_6
+NOTE: PROC FREQ statement used.
+NOTE: DATA WORK.FREQ2_6
+
+
+NOTE: There were 6 observations read from the data set WORK.FREQ_6.
+      WHERE  not MISSING(rowpercent);
+NOTE: There were 0 observations read from the data set WORK.FREQ_M_6.
+      WHERE MISSING(smoking) and  not MISSING(rowpercent);
+NOTE: The data set WORK.FREQ2_6 has 6 observations and 4 variables.
+NOTE: DATA elapsed:
+  wall  0.00 seconds
+  cpu   0.00 seconds
+NOTE: PROC SORT data=WORK.FREQ2_6
+
+NOTE: There were 6 observations read from the data set WORK.FREQ2_6.
+NOTE: The data set WORK.FREQ2_6 has 6 observations and 4 variables.
+NOTE: PROC SORT statement used.
+NOTE: PROC TRANSPOSE data=WORK.FREQ2_6
+
+NOTE: The data set WORK.FREQ3_6 has 3 observations and 4 variables.
+227
+228        *compute p values;
+229        %ttest(data = popn, var = age,   		num = 1,  main = 1,    order = 0);
+NOTE: PROC TTEST data=WORK.POPN
+
+NOTE: ODS OUTPUT: TTESTS -> WORK.TTEST1_F_AGE
+NOTE: ODS OUTPUT: EQUALITY -> WORK.EQUALVAR_F_AGE
+NOTE: PROC TTEST statement used.
+NOTE: DATA WORK.TTEST_F_AGE
+
+
+NOTE: There were 2 observations read from the data set WORK.TTEST1_F_AGE.
+NOTE: There were 1 observations read from the data set WORK.EQUALVAR_F_AGE.
+NOTE: The data set WORK.TTEST_F_AGE has 1 observations and 1 variables.
+NOTE: DATA elapsed:
+  wall  0.00 seconds
+  cpu   0.00 seconds
+NOTE: PROC TTEST data=WORK.POPN
+
+NOTE: ODS OUTPUT: TTESTS -> WORK.TTEST1_M_AGE
+NOTE: ODS OUTPUT: EQUALITY -> WORK.EQUALVAR_M_AGE
+NOTE: PROC TTEST statement used.
+NOTE: DATA WORK.TTEST_M_AGE
+
+
+NOTE: There were 2 observations read from the data set WORK.TTEST1_M_AGE.
+NOTE: There were 1 observations read from the data set WORK.EQUALVAR_M_AGE.
+NOTE: The data set WORK.TTEST_M_AGE has 1 observations and 1 variables.
+NOTE: DATA elapsed:
+  wall  0.00 seconds
+  cpu   0.00 seconds
+NOTE: DATA WORK.TTEST2_1
+
+NOTE: MERGE statement used without BY variables. Performing positional merge (row 1 with row 1, etc.).
+
+NOTE: There were 1 observations read from the data set WORK.TTEST_F_AGE.
+NOTE: There were 1 observations read from the data set WORK.TTEST_M_AGE.
+NOTE: The data set WORK.TTEST2_1 has 1 observations and 4 variables.
+NOTE: DATA elapsed:
+  wall  0.00 seconds
+  cpu   0.00 seconds
+230        %chisq(data = popn, var = agecat, 		num = 2,  main = 1.5,  order = 0);
+NOTE: ODS OUTPUT: CHISQ -> WORK.CHI1_F_2
+NOTE: PROC FREQ
+NOTE: ODS OUTPUT: CHISQ -> WORK.CHI1_F_2
+NOTE: PROC FREQ statement used.
+NOTE: ODS OUTPUT: CHISQ -> WORK.CHI1_M_2
+NOTE: PROC FREQ
+NOTE: ODS OUTPUT: CHISQ -> WORK.CHI1_M_2
+NOTE: PROC FREQ statement used.
+NOTE: DATA WORK.CHI2_2
+
+NOTE: MERGE statement used without BY variables. Performing positional merge (row 1 with row 1, etc.).
+
+NOTE: There were 1 observations read from the data set WORK.CHI1_F_2.
+NOTE: There were 1 observations read from the data set WORK.CHI1_M_2.
+NOTE: The data set WORK.CHI2_2 has 1 observations and 4 variables.
+NOTE: DATA elapsed:
+  wall  0.00 seconds
+  cpu   0.00 seconds
+231        %chisq(data = popn, var = race_white, 	num = 3,  main = 3,    order = 1);
+NOTE: ODS OUTPUT: CHISQ -> WORK.CHI1_F_3
+NOTE: PROC FREQ
+NOTE: ODS OUTPUT: CHISQ -> WORK.CHI1_F_3
+NOTE: PROC FREQ statement used.
+NOTE: ODS OUTPUT: CHISQ -> WORK.CHI1_M_3
+NOTE: PROC FREQ
+NOTE: ODS OUTPUT: CHISQ -> WORK.CHI1_M_3
+NOTE: PROC FREQ statement used.
+NOTE: DATA WORK.CHI2_3
+
+NOTE: MERGE statement used without BY variables. Performing positional merge (row 1 with row 1, etc.).
+
+NOTE: There were 1 observations read from the data set WORK.CHI1_F_3.
+NOTE: There were 1 observations read from the data set WORK.CHI1_M_3.
+NOTE: The data set WORK.CHI2_3 has 1 observations and 4 variables.
+NOTE: DATA elapsed:
+  wall  0.00 seconds
+  cpu   0.00 seconds
+232        %chisq(data = popn, var = ethnicity, 	num = 4,  main = 4,    order = 1);
+NOTE: ODS OUTPUT: CHISQ -> WORK.CHI1_F_4
+NOTE: PROC FREQ
+NOTE: ODS OUTPUT: CHISQ -> WORK.CHI1_F_4
+NOTE: PROC FREQ statement used.
+NOTE: ODS OUTPUT: CHISQ -> WORK.CHI1_M_4
+NOTE: PROC FREQ
+NOTE: ODS OUTPUT: CHISQ -> WORK.CHI1_M_4
+NOTE: PROC FREQ statement used.
+NOTE: DATA WORK.CHI2_4
+
+NOTE: MERGE statement used without BY variables. Performing positional merge (row 1 with row 1, etc.).
+
+NOTE: There were 1 observations read from the data set WORK.CHI1_F_4.
+NOTE: There were 1 observations read from the data set WORK.CHI1_M_4.
+NOTE: The data set WORK.CHI2_4 has 1 observations and 4 variables.
+NOTE: DATA elapsed:
+  wall  0.00 seconds
+  cpu   0.00 seconds
+233        %chisq(data = popn, var = famhxpd, 		num = 5,  main = 5,    order = 1);
+NOTE: ODS OUTPUT: CHISQ -> WORK.CHI1_F_5
+NOTE: PROC FREQ
+NOTE: ODS OUTPUT: CHISQ -> WORK.CHI1_F_5
+NOTE: PROC FREQ statement used.
+NOTE: ODS OUTPUT: CHISQ -> WORK.CHI1_M_5
+NOTE: PROC FREQ
+NOTE: ODS OUTPUT: CHISQ -> WORK.CHI1_M_5
+NOTE: PROC FREQ statement used.
+NOTE: DATA WORK.CHI2_5
+
+NOTE: MERGE statement used without BY variables. Performing positional merge (row 1 with row 1, etc.).
+
+NOTE: There were 1 observations read from the data set WORK.CHI1_F_5.
+NOTE: There were 1 observations read from the data set WORK.CHI1_M_5.
+NOTE: The data set WORK.CHI2_5 has 1 observations and 4 variables.
+NOTE: DATA elapsed:
+  wall  0.00 seconds
+  cpu   0.00 seconds
+234
+235        *combine output;
+236        data combine1;
+237        	merge stats4_: freq3_: ttest2_: chi2_: ;
+238        	by main order;
+239        run;
+NOTE: DATA WORK.COMBINE1
+
+
+NOTE: There were 3 observations read from the data set WORK.STATS4_1.
+NOTE: There were 7 observations read from the data set WORK.FREQ3_2.
+NOTE: There were 2 observations read from the data set WORK.FREQ3_3.
+NOTE: There were 3 observations read from the data set WORK.FREQ3_4.
+NOTE: There were 2 observations read from the data set WORK.FREQ3_5.
+NOTE: There were 3 observations read from the data set WORK.FREQ3_6.
+NOTE: There were 1 observations read from the data set WORK.TTEST2_1.
+NOTE: There were 1 observations read from the data set WORK.CHI2_2.
+NOTE: There were 1 observations read from the data set WORK.CHI2_3.
+NOTE: There were 1 observations read from the data set WORK.CHI2_4.
+NOTE: There were 1 observations read from the data set WORK.CHI2_5.
+NOTE: The data set WORK.COMBINE1 has 21 observations and 10 variables.
+NOTE: DATA elapsed:
+  wall  0.02 seconds
+  cpu   0.02 seconds
+240
+241        *row labels;
+242        DATA labels;
+243        INFILE DATALINES TRUNCOVER;
+244        INPUT @1 main BEST4. @6 order BEST4. @10 name $100.;
+245        DATALINES ;
+271        ;
+272        RUN;
+NOTE: DATA WORK.LABELS
+
+NOTE: Processing inline DATALINES (25 lines)
+
+NOTE: The data set WORK.LABELS has 25 observations and 3 variables.
+NOTE: DATA elapsed:
+  wall  0.00 seconds
+  cpu   0.00 seconds
+273
+274        *combine data/labels and reformat for final output;
+275        data combine2;
+276        	merge labels combine1;
+277        	by main order;
+278        	*Delete 'Missing' row is all values are zero;
+279        	if name = 'Missing' AND _1 = '0' AND _2 = '0' AND _3 = '0' AND _4 = '0' AND _5 = '0' AND _6 = '0' then delete;
+280        	*For age, remove decimal places from median (min, max) values;
+281        	if main = 1 AND order = 1 then do;
+282        		_1 = CAT(SUBSTR(_1, 1, 2), SUBSTR(_1, 5, 4), SUBSTR(_1, 11, 4), SUBSTR(_1, 17, 1));
+283        		_2 = CAT(SUBSTR(_2, 1, 2), SUBSTR(_2, 5, 4), SUBSTR(_2, 11, 4), SUBSTR(_2, 17, 1));
+284        		_3 = CAT(SUBSTR(_3, 1, 2), SUBSTR(_3, 5, 4), SUBSTR(_3, 11, 4), SUBSTR(_3, 17, 1));
+285        		_4 = CAT(SUBSTR(_4, 1, 2), SUBSTR(_4, 5, 4), SUBSTR(_4, 11, 4), SUBSTR(_4, 17, 1));
+286        		_5 = CAT(SUBSTR(_5, 1, 2), SUBSTR(_5, 5, 4), SUBSTR(_5, 11, 4), SUBSTR(_5, 17, 1));
+287        		_6 = CAT(SUBSTR(_6, 1, 2), SUBSTR(_6, 5, 4), SUBSTR(_6, 11, 4), SUBSTR(_6, 17, 1));
+288        	end;
+289        	*For race, remove 'Other race(s)' row;
+290        	if main = 3 AND name = 'Other race(s)' then delete;
+291        	*For ethnicity, remove 'Not Hispanic or Latino' row;
+292        	if main = 4 AND name = 'Not Hispanic or Latino' then delete;
+293        	*For family history, remove 'No' row;
+294        	if main = 5 AND name = 'No' then delete;
+295        	*For smoking status, insert '-' for any groups including PPMI participants (since collected from PARS participants only);
+296        	if main = 5.5 then do;
+297        		pval_f = "-";
+298        		pval_m = "-";
+299        	end;
+300        	if main = 6 then do;
+301        		_1 = "-"; *combined females;
+302        		_3 = "-"; *PPMI females;
+303        		_4 = "-"; *combined males;
+304        		_6 = "-"; *PPMI males;
+305        	end;
+306        run;
+NOTE: DATA WORK.COMBINE2
+
+
+NOTE: There were 25 observations read from the data set WORK.LABELS.
+NOTE: There were 21 observations read from the data set WORK.COMBINE1.
+NOTE: The data set WORK.COMBINE2 has 21 observations and 11 variables.
+NOTE: DATA elapsed:
+  wall  0.00 seconds
+  cpu   0.00 seconds
+307
+308
+309        proc print data=combine2 noobs; run;
+NOTE: PROC PRINT data=WORK.COMBINE2
+
+NOTE: PROC PRINT completed: 21 observations printed, 11 variables
+
+NOTE: There were 21 observations read from the data set WORK.COMBINE2.
+NOTE: PROC PRINT elapsed:
+  wall  0.00 seconds
+  cpu   0.00 seconds
+310
+311        /* keep the captured run's dataset count small */
+312        proc datasets lib=work nolist kill; run; quit;
+NOTE: PROC DATASETS library=WORK
+
+NOTE: Deleting WORK.CHI1_F_2 (memtype=DATA).
+NOTE: Deleting WORK.CHI1_F_3 (memtype=DATA).
+NOTE: Deleting WORK.CHI1_F_4 (memtype=DATA).
+NOTE: Deleting WORK.CHI1_F_5 (memtype=DATA).
+NOTE: Deleting WORK.CHI1_M_2 (memtype=DATA).
+NOTE: Deleting WORK.CHI1_M_3 (memtype=DATA).
+NOTE: Deleting WORK.CHI1_M_4 (memtype=DATA).
+NOTE: Deleting WORK.CHI1_M_5 (memtype=DATA).
+NOTE: Deleting WORK.CHI2_2 (memtype=DATA).
+NOTE: Deleting WORK.CHI2_3 (memtype=DATA).
+NOTE: Deleting WORK.CHI2_4 (memtype=DATA).
+NOTE: Deleting WORK.CHI2_5 (memtype=DATA).
+NOTE: Deleting WORK.COMBINE1 (memtype=DATA).
+NOTE: Deleting WORK.COMBINE2 (memtype=DATA).
+NOTE: Deleting WORK.EQUALVAR_F_AGE (memtype=DATA).
+NOTE: Deleting WORK.EQUALVAR_M_AGE (memtype=DATA).
+NOTE: Deleting WORK.FREQ2_2 (memtype=DATA).
+NOTE: Deleting WORK.FREQ2_3 (memtype=DATA).
+NOTE: Deleting WORK.FREQ2_4 (memtype=DATA).
+NOTE: Deleting WORK.FREQ2_5 (memtype=DATA).
+NOTE: Deleting WORK.FREQ2_6 (memtype=DATA).
+NOTE: Deleting WORK.FREQ3_2 (memtype=DATA).
+NOTE: Deleting WORK.FREQ3_3 (memtype=DATA).
+NOTE: Deleting WORK.FREQ3_4 (memtype=DATA).
+NOTE: Deleting WORK.FREQ3_5 (memtype=DATA).
+NOTE: Deleting WORK.FREQ3_6 (memtype=DATA).
+NOTE: Deleting WORK.FREQ_2 (memtype=DATA).
+NOTE: Deleting WORK.FREQ_3 (memtype=DATA).
+NOTE: Deleting WORK.FREQ_4 (memtype=DATA).
+NOTE: Deleting WORK.FREQ_5 (memtype=DATA).
+NOTE: Deleting WORK.FREQ_6 (memtype=DATA).
+NOTE: Deleting WORK.FREQ_M_2 (memtype=DATA).
+NOTE: Deleting WORK.FREQ_M_3 (memtype=DATA).
+NOTE: Deleting WORK.FREQ_M_4 (memtype=DATA).
+NOTE: Deleting WORK.FREQ_M_5 (memtype=DATA).
+NOTE: Deleting WORK.FREQ_M_6 (memtype=DATA).
+NOTE: Deleting WORK.LABELS (memtype=DATA).
+NOTE: Deleting WORK.PARSPPMI (memtype=DATA).
+NOTE: Deleting WORK.POPN (memtype=DATA).
+NOTE: Deleting WORK.POPN1 (memtype=DATA).
+NOTE: Deleting WORK.POPN2 (memtype=DATA).
+NOTE: Deleting WORK.STATS2_1 (memtype=DATA).
+NOTE: Deleting WORK.STATS3_1 (memtype=DATA).
+NOTE: Deleting WORK.STATS4_1 (memtype=DATA).
+NOTE: Deleting WORK.STATS_1 (memtype=DATA).
+NOTE: Deleting WORK.TTEST1_F_AGE (memtype=DATA).
+NOTE: Deleting WORK.TTEST1_M_AGE (memtype=DATA).
+NOTE: Deleting WORK.TTEST2_1 (memtype=DATA).
+NOTE: Deleting WORK.TTEST_F_AGE (memtype=DATA).
+NOTE: Deleting WORK.TTEST_M_AGE (memtype=DATA).

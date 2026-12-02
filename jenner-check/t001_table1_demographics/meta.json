@@ -1,0 +1,7 @@
+{
+  "bundle": "t001_table1_demographics",
+  "source_file": "Table 1.sas",
+  "source_blob_sha": "c1a8998d384a56544a795b4512ab049fd3255528",
+  "source_commit": "3d672f99bb12bf32da1ed37820e3af72f117fad0",
+  "notes": "Table 1 pipeline with SAS Macros.sas (%cont, %cat, %ttest, %chisq) inlined; PROC IMPORT of the CSV replaced by a 24-row mock data step; tab-indented label datalines re-spaced to the author's column layout; non-ASCII placeholder characters written as '-'; RTF/PROC REPORT output omitted; work library cleared at the end."
+}

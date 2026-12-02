@@ -1,0 +1,19 @@
+{
+  "_captured_at": "2026-12-02T10:35:01.707182Z",
+  "_captured_run_id": "r_cb5e4b8766ef4df98468140be7589363",
+  "status": "ok",
+  "exit_code": 0,
+  "log_contains": [
+    "NOTE: The data set WORK.COMBINE2 has",
+    "NOTE: DATA WORK.LABELS",
+    "NOTE: PROC TTEST"
+  ],
+  "log_does_not_contain": [
+    "ERROR:",
+    "[JENNER-ERROR"
+  ],
+  "diagnostics": {
+    "parse_warnings": [],
+    "runtime_warnings": []
+  }
+}
